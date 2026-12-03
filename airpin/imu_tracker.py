@@ -13,6 +13,7 @@ from ctypes import (
 )
 
 import config
+from airpin.quaternion_tracking import integrate, view_matrix
 
 # ── SDK C types ──────────────────────────────────────────────────────────────
 
@@ -92,6 +93,8 @@ class ImuTracker:
         self._thread = None
         self._running = False
         self._imu_count = 0
+        self._q = np.array([1.,0.,0.,0.])
+        self._q_reference = self._q.copy()
 
         # Raw integrated angles from complementary filter
         self._raw_yaw = 0.0
@@ -271,6 +274,7 @@ class ImuTracker:
             # ── Output update ──
             a = EMA_ALPHA
             with self._lock:
+                self._q = integrate(self._q, gc, dt)
                 self._yaw += a * (self._raw_yaw - self._yaw)
                 self._pitch = a * self._raw_pitch + (1 - a) * self._pitch
                 rd = (self._raw_roll - self._roll + np.pi) % (2*np.pi) - np.pi
@@ -284,8 +288,13 @@ class ImuTracker:
             dr = (self._roll - self._ref_roll + np.pi) % (2*np.pi) - np.pi
             return (dy, dp, dr)
 
+    def get_view_matrix(self, yaw_sign=1, pitch_sign=1):
+        with self._lock:
+            return view_matrix(self._q, self._q_reference, yaw_sign, pitch_sign)
+
     def recenter(self):
         with self._lock:
+            self._q_reference = self._q.copy()
             self._ref_yaw = self._raw_yaw
             self._yaw = self._raw_yaw
             self._ref_pitch = self._pitch
