@@ -6,17 +6,18 @@ except Exception:
     pass
 import math
 import time
+import sys
 import pygame
 from OpenGL.GL import *
 from OpenGL.GLU import gluPerspective
-from airpin.imu_tracker import ImuTracker
+from airpin.isolated_tracker import IsolatedTracker
 from airpin.window_capture import WindowManager
 from airpin.hotkey_manager import HotkeyManager
 import config
 
 def main():
     pygame.display.init()
-    tracker = ImuTracker()
+    tracker = IsolatedTracker()
     capture = WindowManager(capture_fps=30)
     keys = HotkeyManager()
     texture = None
@@ -32,21 +33,26 @@ def main():
         # Capture module captures Windows primary only.
         if target == 0:
             raise ValueError("Gardez le PC comme ecran principal et choisissez les lunettes secondaires.")
-        print("Posez les lunettes immobiles.")
-        tracker.start()
-        deadline = time.monotonic() + 30
-        while not tracker._bias_done and time.monotonic() < deadline:
-            time.sleep(.05)
-        if not tracker._bias_done:
-            raise RuntimeError("Calibration impossible; relancez sans bouger.")
-        input("Mettez les lunettes, regardez droit devant et appuyez sur Entree.")
-        tracker.recenter()
+        print("Posez les lunettes immobiles avant le lancement.", flush=True)
         w,h = sizes[target]
-        print('Initialisation OpenGL en fenetre sans bordure...', flush=True)
+        print('Initialisation OpenGL seule, sans SDK ni capture...', flush=True)
+        pygame.display.gl_set_attribute(pygame.GL_CONTEXT_MAJOR_VERSION, 2)
+        pygame.display.gl_set_attribute(pygame.GL_CONTEXT_MINOR_VERSION, 1)
         pygame.display.set_mode((w,h), pygame.OPENGL | pygame.DOUBLEBUF | pygame.NOFRAME, display=target)
         print('OpenGL initialise.', flush=True)
-        pygame.display.set_caption("RayNeo Spatial V0.3.2")
+        pygame.display.set_caption("RayNeo Spatial V0.3.3")
         glViewport(0,0,w,h)
+        if "--gl-only" in sys.argv:
+            glClearColor(.15,.55,.25,1)
+            glClear(GL_COLOR_BUFFER_BIT)
+            pygame.display.flip()
+            print("TEST OPENGL OK : ecran vert pendant 5 secondes.",flush=True)
+            until=time.monotonic()+5
+            while time.monotonic()<until:
+                if any(e.type==pygame.QUIT or (e.type==pygame.KEYDOWN and e.key==pygame.K_ESCAPE) for e in pygame.event.get()):
+                    break
+                time.sleep(.02)
+            return
         glClearColor(0,0,0,1)
         glEnable(GL_TEXTURE_2D)
         texture = glGenTextures(1)
@@ -55,6 +61,15 @@ def main():
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR)
         for name in ("quit","recenter","toggle_tracking","invert_yaw","toggle_pitch","zoom_in","zoom_out","zoom_reset"):
             keys.register(name,*config.HOTKEYS[name])
+        print("OpenGL pret. Demarrage IMU dans un processus isole.",flush=True)
+        tracker.start()
+        deadline=time.monotonic()+35
+        while not tracker.ready.is_set():
+            pygame.event.pump()
+            if not tracker.connected or time.monotonic()>deadline:
+                raise RuntimeError("IMU indisponible ou calibration expiree")
+            time.sleep(.02)
+        print("Mettez les lunettes, regardez droit devant, puis Ctrl+Alt+R.",flush=True)
         # Start capture only after the GL context and display are ready.
         if not capture.start():
             raise RuntimeError('Capture impossible')
