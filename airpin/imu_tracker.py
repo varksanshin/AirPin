@@ -4,8 +4,11 @@ Reads gyro/accel via RayNeoSDK.dll, fuses into yaw/pitch/roll.
 """
 
 import os
+import time
 import ctypes
 import threading
+import traceback
+from collections import Counter
 import numpy as np
 from ctypes import (
     c_uint8, c_uint16, c_uint32, c_uint64, c_int, c_float,
@@ -14,6 +17,7 @@ from ctypes import (
 
 import config
 from airpin.quaternion_tracking import integrate, view_matrix
+from airpin.gyro_calibration import GyroCalibrator
 
 # ── SDK C types ──────────────────────────────────────────────────────────────
 
@@ -113,11 +117,27 @@ class ImuTracker:
 
         # Bias calibration
         self._gyro_bias = np.zeros(3)
-        self._bias_count = 0
-        self._bias_done = False
+        self._calibrator = GyroCalibrator()
         self._last_tick = None
-        self._calibration_samples = []
         self._cf_initialized = False
+
+        # Diagnostics (V0.3.4)
+        self._dll_dir_handles = []      # keep os.add_dll_directory cookies alive
+        self._evt = RAYNEO_Event()
+        self._threaded = True
+        self.dll_path = None
+        self.sdk_results = {}           # call name -> return code
+        self.poll_rc = Counter()        # Rayneo_PollEvent return codes
+        self.event_types = Counter()    # event type -> count
+        self.invalid_imu = 0
+        self.detached = False
+        self.thread_error = None        # traceback text if the poll thread died
+        self.sdk_messages = []          # decoded SDK log/notify/error events
+        self.first_sample_time = None
+        self.last_sample_time = None
+        self.started_at = None
+        self.last_tick_delta = None
+        self.dropped_dt = 0
 
         # Output deadzone state
         self._output_yaw = 0.0
@@ -137,17 +157,46 @@ class ImuTracker:
                 return p
         return None
 
-    def start(self):
+    @property
+    def _bias_done(self):
+        return self._calibrator.done
+
+    def result_string(self, rc):
+        try:
+            text = self.sdk.Rayneo_ResultToString(int(rc))
+            return text.decode("utf-8", "replace") if text else ""
+        except Exception:
+            return ""
+
+    def _call(self, name, *args):
+        rc = getattr(self.sdk, name)(*args)
+        self.sdk_results[name] = (rc, self.result_string(rc))
+        return rc
+
+    def start(self, threaded=True):
+        """Open the glasses and enable the IMU.
+
+        threaded=True (legacy V0.2 behaviour): a Python thread calls
+        Rayneo_PollEvent. V0.3.4 measurements on the Air 4 Pro showed random
+        access violations / STATUS_INVALID_HANDLE (0xC0000008) whenever another
+        Python thread blocks in a lock wait while that thread is inside the
+        SDK (crash in 3/6 to 6/6 runs). threaded=False: no thread is created,
+        the caller must call poll_once() from the thread that called start();
+        0 crashes in all single-thread runs.
+        """
         dll_path = self._find_dll()
         if not dll_path:
             raise FileNotFoundError("RayNeoSDK.dll not found")
+        self.dll_path = dll_path
         dll_dir = os.path.dirname(dll_path)
-        os.add_dll_directory(dll_dir)
+        # Keep the cookies: closing them would remove the directory from the
+        # DLL search path (needed if libusb is loaded lazily).
+        self._dll_dir_handles.append(os.add_dll_directory(dll_dir))
         os.environ["PATH"] = dll_dir + ";" + os.environ.get("PATH", "")
         # Also add lib/ directory for libusb
-        lib_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "lib")
-        if os.path.isdir(lib_dir):
-            os.add_dll_directory(lib_dir)
+        lib_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib")
+        if os.path.isdir(lib_dir) and os.path.normcase(lib_dir) != os.path.normcase(dll_dir):
+            self._dll_dir_handles.append(os.add_dll_directory(lib_dir))
             os.environ["PATH"] = lib_dir + ";" + os.environ.get("PATH", "")
 
         self.sdk = ctypes.CDLL(dll_path)
@@ -167,118 +216,176 @@ class ImuTracker:
         s.Rayneo_EnableImu.argtypes = [c_void_p]
         s.Rayneo_DisableImu.restype = c_int
         s.Rayneo_DisableImu.argtypes = [c_void_p]
+        try:
+            s.Rayneo_ResultToString.restype = ctypes.c_char_p
+            s.Rayneo_ResultToString.argtypes = [c_int]
+        except AttributeError:
+            pass
 
         self.ctx = c_void_p()
-        if s.Rayneo_Create(byref(self.ctx)) != 0:
-            raise RuntimeError("Rayneo_Create failed")
-        s.Rayneo_SetTargetVidPid(self.ctx, config.RAYNEO_VID, config.RAYNEO_PID)
-        if s.Rayneo_Start(self.ctx, 0) != 0:
+        rc = self._call("Rayneo_Create", byref(self.ctx))
+        if rc != 0:
+            raise RuntimeError("Rayneo_Create failed rc=%d %s" % (rc, self.result_string(rc)))
+        self._call("Rayneo_SetTargetVidPid", self.ctx, config.RAYNEO_VID, config.RAYNEO_PID)
+        rc = self._call("Rayneo_Start", self.ctx, 0)
+        if rc != 0:
             s.Rayneo_Destroy(self.ctx)
-            raise RuntimeError("Rayneo_Start failed (glasses not connected?)")
-        s.Rayneo_EnableImu(self.ctx)
+            self.ctx = None
+            raise RuntimeError("Rayneo_Start failed rc=%d %s (glasses not connected, "
+                               "or USB interface held by another program?)" % (rc, self.result_string(rc)))
+        rc = self._call("Rayneo_EnableImu", self.ctx)
+        if rc != 0:
+            print("IMU WARNING: Rayneo_EnableImu rc=%d %s" % (rc, self.result_string(rc)), flush=True)
+        self.started_at = time.monotonic()
         self.connected = True
         self._running = True
-        self._thread = threading.Thread(target=self._poll_loop, daemon=True)
+        self._threaded = threaded
         print('IMU: keep glasses stationary for 3 seconds to calibrate.', flush=True)
-        self._thread.start()
+        if threaded:
+            self._thread = threading.Thread(target=self._poll_loop, daemon=True)
+            self._thread.start()
 
         # Ensure SDK cleanup on any exit (crash, Ctrl+C, sys.exit)
         import atexit
         atexit.register(self._cleanup_sdk)
 
     def _poll_loop(self):
-        evt = RAYNEO_Event()
+        try:
+            self._poll_loop_inner()
+        except BaseException:
+            # Never let the IMU thread die silently.
+            self.thread_error = traceback.format_exc()
+            print("IMU THREAD ERROR:\n" + self.thread_error, flush=True)
+        finally:
+            self._running = False
 
+    def _record_message(self, evt):
+        try:
+            if evt.type == EVT_IMU or evt.type == EVT_DETACHED:
+                return
+            d = evt.data
+            text = ""
+            for field in (d.log.message, d.notify.message):
+                raw = bytes(field).split(b"\0", 1)[0]
+                if raw and all(32 <= c < 127 for c in raw):
+                    text = raw.decode("ascii")
+                    break
+            entry = "type=%d code=%d %s" % (evt.type, d.error.code, text)
+            if len(self.sdk_messages) < 200:
+                self.sdk_messages.append(entry)
+            print("IMU SDK EVENT " + entry, flush=True)
+        except Exception:
+            pass
+
+    def _poll_loop_inner(self):
         while self._running:
-            rc = self.sdk.Rayneo_PollEvent(self.ctx, byref(evt), 5)
-            if rc != 0:
-                continue
-            if evt.type == EVT_DETACHED:
-                self.connected = False
-                continue
-            if evt.type != EVT_IMU or not evt.data.imu.valid:
-                continue
+            self.poll_once(5)
 
-            s = evt.data.imu
-            self._imu_count += 1
-            gyro = np.array([s.gyroRad[0], s.gyroRad[1], s.gyroRad[2]])
-            accel = np.array([s.acc[0], s.acc[1], s.acc[2]])
+    def poll_once(self, timeout_ms=5):
+        """Wait up to timeout_ms for one SDK event and process it.
 
-            # Require three seconds of stationary samples before tracking.
-            if not self._bias_done:
-                if np.linalg.norm(gyro) > 0.015:
-                    self._calibration_samples.clear()
-                    continue
-                self._calibration_samples.append(gyro)
-                if len(self._calibration_samples) < BIAS_SAMPLES:
-                    continue
-                self._gyro_bias = np.mean(self._calibration_samples, axis=0)
-                self._bias_done = True
-                self._last_tick = int(s.tick)
-                print("IMU calibrated; put on glasses and recenter (Ctrl+Alt+R).", flush=True)
+        Returns True if an event was received. In threaded=False mode the
+        caller (imu_worker main loop) drives this; see start().
+        """
+        evt = self._evt
+        rc = self.sdk.Rayneo_PollEvent(self.ctx, byref(evt), timeout_ms)
+        self.poll_rc[rc] += 1
+        if rc != 0:
+            return False
+        self.event_types[evt.type] += 1
+        if evt.type == EVT_DETACHED:
+            self.detached = True
+            self.connected = False
+            print("IMU: device DETACHED event received.", flush=True)
+            return True
+        if evt.type != EVT_IMU:
+            self._record_message(evt)
+            return True
+        if not evt.data.imu.valid:
+            self.invalid_imu += 1
+            return True
 
-            # ── Initialize orientation from accel on first sample ──
-            if not self._cf_initialized:
-                ax, ay, az = accel
-                self._raw_pitch = np.arctan2(-ax, np.sqrt(ay*ay + az*az))
-                self._raw_roll = np.arctan2(ay, az)
-                self._raw_yaw = 0.0
-                with self._lock:
-                    self._yaw = 0.0
-                    self._pitch = self._raw_pitch
-                    self._roll = self._raw_roll
-                    self._ref_yaw = 0.0
-                    self._ref_pitch = self._raw_pitch
-                    self._ref_roll = self._raw_roll
-                self._cf_initialized = True
-                continue
+        s = evt.data.imu
+        self._imu_count += 1
+        now = time.monotonic()
+        if self.first_sample_time is None:
+            self.first_sample_time = now
+        self.last_sample_time = now
+        gyro = np.array([s.gyroRad[0], s.gyroRad[1], s.gyroRad[2]])
+        accel = np.array([s.acc[0], s.acc[1], s.acc[2]])
 
-            # ── Subtract bias ──
-            gc = gyro - self._gyro_bias
-            gc = np.where(np.abs(gc) > GYRO_DEADZONE, gc, 0.0)
-            # Save gyro magnitude for movement detection
-            self._last_gyro_mag = float(np.sqrt(np.sum(gc * gc)))
+        # Require three seconds of stationary samples before tracking.
+        if not self._calibrator.done:
+            if not self._calibrator.add(gyro):
+                return True
+            self._gyro_bias = self._calibrator.bias.copy()
+            self._last_tick = int(s.tick)
+            print("IMU calibrated (bias %s, %d resets); put on glasses and recenter (Ctrl+Alt+R)."
+                  % (np.round(self._gyro_bias, 5), self._calibrator.resets), flush=True)
 
-            # ── Compute dt ──
-            # Measured device clock: 10,000 ticks per second.
-            tick = int(s.tick)
-            delta = (tick - self._last_tick) & 0xffffffff if self._last_tick is not None else 20
-            self._last_tick = tick
-            if delta == 0:
-                continue
-            if delta > 1000:
-                continue
-            dt = delta / 10000.0
-
-            gx, gy, gz = gc
-
-            # ── Complementary filter ──
-            pitch_gyro = self._raw_pitch + gx * dt
-            roll_gyro = self._raw_roll + gz * dt
-            yaw_gyro = self._raw_yaw + gy * dt
-
+        # ── Initialize orientation from accel on first sample ──
+        if not self._cf_initialized:
             ax, ay, az = accel
-            g_norm = np.sqrt(ax*ax + ay*ay + az*az)
-            if g_norm > 0.5:
-                pitch_accel = np.arctan2(-ax, np.sqrt(ay*ay + az*az))
-                roll_accel = np.arctan2(ay, az)
-            else:
-                pitch_accel = self._raw_pitch
-                roll_accel = self._raw_roll
-
-            CF_ALPHA = 0.999
-            self._raw_pitch = CF_ALPHA * pitch_gyro + (1 - CF_ALPHA) * pitch_accel
-            self._raw_roll = CF_ALPHA * roll_gyro + (1 - CF_ALPHA) * roll_accel
-            self._raw_yaw = yaw_gyro * YAW_DECAY
-
-            # ── Output update ──
-            a = EMA_ALPHA
+            self._raw_pitch = np.arctan2(-ax, np.sqrt(ay*ay + az*az))
+            self._raw_roll = np.arctan2(ay, az)
+            self._raw_yaw = 0.0
             with self._lock:
-                self._q = integrate(self._q, gc, dt)
-                self._yaw += a * (self._raw_yaw - self._yaw)
-                self._pitch = a * self._raw_pitch + (1 - a) * self._pitch
-                rd = (self._raw_roll - self._roll + np.pi) % (2*np.pi) - np.pi
-                self._roll += rd * a
+                self._yaw = 0.0
+                self._pitch = self._raw_pitch
+                self._roll = self._raw_roll
+                self._ref_yaw = 0.0
+                self._ref_pitch = self._raw_pitch
+                self._ref_roll = self._raw_roll
+            self._cf_initialized = True
+            return True
+
+        # ── Subtract bias ──
+        gc = gyro - self._gyro_bias
+        gc = np.where(np.abs(gc) > GYRO_DEADZONE, gc, 0.0)
+        # Save gyro magnitude for movement detection
+        self._last_gyro_mag = float(np.sqrt(np.sum(gc * gc)))
+
+        # ── Compute dt ──
+        # Measured device clock: 10,000 ticks per second.
+        tick = int(s.tick)
+        delta = (tick - self._last_tick) & 0xffffffff if self._last_tick is not None else 20
+        self._last_tick = tick
+        self.last_tick_delta = delta
+        if delta == 0 or delta > 1000:
+            self.dropped_dt += 1
+            return True
+        dt = delta / 10000.0
+
+        gx, gy, gz = gc
+
+        # ── Complementary filter ──
+        pitch_gyro = self._raw_pitch + gx * dt
+        roll_gyro = self._raw_roll + gz * dt
+        yaw_gyro = self._raw_yaw + gy * dt
+
+        ax, ay, az = accel
+        g_norm = np.sqrt(ax*ax + ay*ay + az*az)
+        if g_norm > 0.5:
+            pitch_accel = np.arctan2(-ax, np.sqrt(ay*ay + az*az))
+            roll_accel = np.arctan2(ay, az)
+        else:
+            pitch_accel = self._raw_pitch
+            roll_accel = self._raw_roll
+
+        CF_ALPHA = 0.999
+        self._raw_pitch = CF_ALPHA * pitch_gyro + (1 - CF_ALPHA) * pitch_accel
+        self._raw_roll = CF_ALPHA * roll_gyro + (1 - CF_ALPHA) * roll_accel
+        self._raw_yaw = yaw_gyro * YAW_DECAY
+
+        # ── Output update ──
+        a = EMA_ALPHA
+        with self._lock:
+            self._q = integrate(self._q, gc, dt)
+            self._yaw += a * (self._raw_yaw - self._yaw)
+            self._pitch = a * self._raw_pitch + (1 - a) * self._pitch
+            rd = (self._raw_roll - self._roll + np.pi) % (2*np.pi) - np.pi
+            self._roll += rd * a
+        return True
 
     def get_orientation(self):
         """Get raw (yaw, pitch, roll) in radians, relative to reference."""
@@ -303,6 +410,41 @@ class ImuTracker:
     @property
     def imu_count(self):
         return self._imu_count
+
+    @property
+    def thread_alive(self):
+        if not self._threaded:
+            return self._running
+        return self._thread is not None and self._thread.is_alive()
+
+    def diagnostics(self):
+        """Snapshot of everything useful to understand a stalled IMU."""
+        now = time.monotonic()
+        rate = 0.0
+        if self.first_sample_time is not None and self.last_sample_time > self.first_sample_time:
+            rate = (self._imu_count - 1) / (self.last_sample_time - self.first_sample_time)
+        with self._lock:
+            q = [round(float(x), 6) for x in self._q]
+        d = {
+            "uptime": round(now - self.started_at, 2) if self.started_at else 0.0,
+            "connected": bool(self.connected),
+            "detached": self.detached,
+            "thread_alive": self.thread_alive,
+            "thread_error": (self.thread_error or "").strip().splitlines()[-1:] ,
+            "samples": self._imu_count,
+            "rate_hz": round(rate, 1),
+            "since_last_sample": round(now - self.last_sample_time, 3) if self.last_sample_time else None,
+            "invalid_imu": self.invalid_imu,
+            "event_types": {str(k): v for k, v in self.event_types.items()},
+            "poll_rc": {str(k): v for k, v in self.poll_rc.items()},
+            "sdk_results": {k: list(v) for k, v in self.sdk_results.items()},
+            "sdk_messages": len(self.sdk_messages),
+            "last_tick_delta": self.last_tick_delta,
+            "dropped_dt": self.dropped_dt,
+            "q": q,
+        }
+        d.update(self._calibrator.snapshot())
+        return d
 
     def stop(self):
         self._running = False
