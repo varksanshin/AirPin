@@ -67,26 +67,56 @@ def list_windows():
     return results
 
 
+# Explicit pointer-sized Win32 handles (Python x64).
+from ctypes import wintypes as wt
+HANDLE = ctypes.c_void_p
+user32.GetDC.argtypes = [wt.HWND]
+user32.GetDC.restype = HANDLE
+user32.ReleaseDC.argtypes = [wt.HWND, HANDLE]
+user32.ReleaseDC.restype = ctypes.c_int
+gdi32.CreateCompatibleDC.argtypes = [HANDLE]
+gdi32.CreateCompatibleDC.restype = HANDLE
+gdi32.CreateCompatibleBitmap.argtypes = [HANDLE, ctypes.c_int, ctypes.c_int]
+gdi32.CreateCompatibleBitmap.restype = HANDLE
+gdi32.SelectObject.argtypes = [HANDLE, HANDLE]
+gdi32.SelectObject.restype = HANDLE
+gdi32.BitBlt.argtypes = [HANDLE, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                         HANDLE, ctypes.c_int, ctypes.c_int, wt.DWORD]
+gdi32.BitBlt.restype = wt.BOOL
+gdi32.GetDIBits.argtypes = [HANDLE, HANDLE, wt.UINT, wt.UINT, ctypes.c_void_p,
+                            ctypes.POINTER(BITMAPINFO), wt.UINT]
+gdi32.GetDIBits.restype = ctypes.c_int
+gdi32.DeleteObject.argtypes = [HANDLE]
+gdi32.DeleteObject.restype = wt.BOOL
+gdi32.DeleteDC.argtypes = [HANDLE]
+gdi32.DeleteDC.restype = wt.BOOL
+
 def capture_screen(x=0, y=0, w=None, h=None):
-    """
-    Capture a screen region as BGRA numpy array.
-    Returns (w, h, data) or None.
-    """
+    """Capture a screen region as BGRA, with checked GDI handles."""
+    w = user32.GetSystemMetrics(0) if w is None else w
+    h = user32.GetSystemMetrics(1) if h is None else h
+    if w <= 0 or h <= 0:
+        return None
+    hwnd_dc = mem_dc = bitmap = old_bmp = None
     try:
-        if w is None:
-            w = user32.GetSystemMetrics(0)
-        if h is None:
-            h = user32.GetSystemMetrics(1)
-        if w <= 0 or h <= 0:
-            return None
-
         hwnd_dc = user32.GetDC(None)
+        if not hwnd_dc:
+            return None
         mem_dc = gdi32.CreateCompatibleDC(hwnd_dc)
-        bitmap = gdi32.CreateCompatibleBitmap(hwnd_dc, w, h)
-        old_bmp = gdi32.SelectObject(mem_dc, bitmap)
-
-        gdi32.BitBlt(mem_dc, 0, 0, w, h, hwnd_dc, x, y, SRCCOPY)
-
+        if not mem_dc:
+            return None
+        bitmap = gdi32.CreateCompatibleBitmap(hwnd_dc,w,h)
+        if not bitmap:
+            return None
+        old_bmp = gdi32.SelectObject(mem_dc,bitmap)
+        if not old_bmp or old_bmp == ctypes.c_void_p(-1).value:
+            old_bmp = None
+            return None
+        if not gdi32.BitBlt(mem_dc,0,0,w,h,hwnd_dc,x,y,SRCCOPY):
+            return None
+        # GetDIBits requires the bitmap not to be selected into a DC.
+        gdi32.SelectObject(mem_dc,old_bmp)
+        old_bmp = None
         bmi = BITMAPINFO()
         bmi.bmiHeader.biSize = ctypes.sizeof(BITMAPINFOHEADER)
         bmi.bmiHeader.biWidth = w
@@ -94,19 +124,19 @@ def capture_screen(x=0, y=0, w=None, h=None):
         bmi.bmiHeader.biPlanes = 1
         bmi.bmiHeader.biBitCount = 32
         bmi.bmiHeader.biCompression = BI_RGB
-        buf = ctypes.create_string_buffer(w * h * 4)
-        gdi32.GetDIBits(mem_dc, bitmap, 0, h, buf, ctypes.byref(bmi), DIB_RGB_COLORS)
-
-        gdi32.SelectObject(mem_dc, old_bmp)
-        gdi32.DeleteObject(bitmap)
-        gdi32.DeleteDC(mem_dc)
-        user32.ReleaseDC(None, hwnd_dc)
-
-        data = np.frombuffer(buf.raw, dtype=np.uint8).reshape(h, w, 4).copy()
-        return w, h, data
-    except Exception:
-        return None
-
+        buf = ctypes.create_string_buffer(w*h*4)
+        if gdi32.GetDIBits(mem_dc,bitmap,0,h,buf,ctypes.byref(bmi),DIB_RGB_COLORS) != h:
+            return None
+        return w,h,np.frombuffer(buf,dtype=np.uint8).reshape(h,w,4).copy()
+    finally:
+        if old_bmp and mem_dc:
+            gdi32.SelectObject(mem_dc,old_bmp)
+        if bitmap:
+            gdi32.DeleteObject(bitmap)
+        if mem_dc:
+            gdi32.DeleteDC(mem_dc)
+        if hwnd_dc:
+            user32.ReleaseDC(None,hwnd_dc)
 
 class ScreenCapture:
     """Captures a screen region via BitBlt. Simple and always works."""
