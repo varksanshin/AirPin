@@ -41,11 +41,11 @@ def main():
             raise RuntimeError("Calibration impossible; relancez sans bouger.")
         input("Mettez les lunettes, regardez droit devant et appuyez sur Entree.")
         tracker.recenter()
-        if not capture.start():
-            raise RuntimeError("Capture impossible")
         w,h = sizes[target]
-        pygame.display.set_mode((w,h), pygame.OPENGL | pygame.DOUBLEBUF | pygame.FULLSCREEN, display=target)
-        pygame.display.set_caption("RayNeo Spatial V0.3.1")
+        print('Initialisation OpenGL en fenetre sans bordure...', flush=True)
+        pygame.display.set_mode((w,h), pygame.OPENGL | pygame.DOUBLEBUF | pygame.NOFRAME, display=target)
+        print('OpenGL initialise.', flush=True)
+        pygame.display.set_caption("RayNeo Spatial V0.3.2")
         glViewport(0,0,w,h)
         glClearColor(0,0,0,1)
         glEnable(GL_TEXTURE_2D)
@@ -55,6 +55,9 @@ def main():
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR)
         for name in ("quit","recenter","toggle_tracking","invert_yaw","toggle_pitch","zoom_in","zoom_out","zoom_reset"):
             keys.register(name,*config.HOTKEYS[name])
+        # Start capture only after the GL context and display are ready.
+        if not capture.start():
+            raise RuntimeError('Capture impossible')
         clock = pygame.time.Clock()
         zoom=1.0
         tracking=True
