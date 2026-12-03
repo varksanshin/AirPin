@@ -84,3 +84,16 @@ GRAVITY_KI = 0.05
 STABILIZER_ENABLED = True
 STABILIZER_MIN_CUTOFF = 0.6
 STABILIZER_BETA = 20.0
+
+# V0.4 multi-screen layout. Panels are placed on an arc around the viewer.
+# screen: "left" | "center" | "right" (left/right = Parsec virtual displays)
+# yaw_deg: None = automatic (side by side with PANEL_GAP_DEG between them)
+# pitch_deg: + = higher; distance in metres; scale multiplies the size.
+PANEL_GAP_DEG = 2.0
+PANEL_BASE_WIDTH_FRACTION = 0.72   # centre panel width as a fraction of the glasses' FOV
+PANELS = [
+    {"screen": "left",   "yaw_deg": None, "pitch_deg": 0.0, "distance": 3.0, "scale": 1.0},
+    {"screen": "center", "yaw_deg": 0.0,  "pitch_deg": 0.0, "distance": 3.0, "scale": 1.0},
+    {"screen": "right",  "yaw_deg": None, "pitch_deg": 0.0, "distance": 3.0, "scale": 1.0},
+]
+CAPTURE_FPS = 30

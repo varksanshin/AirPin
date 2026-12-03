@@ -1,0 +1,92 @@
+# RayNeo Spatial V0.4 : trois vrais écrans ancrés dans l'espace
+
+## Principe
+
+```
+Windows :   [ gauche : Parsec ][ centre : écran du PC ][ droite : Parsec ][ lunettes ]
+Lunettes :        panneau gauche  ·  panneau central  ·  panneau droit   (arc de cercle)
+```
+
+- Windows voit **trois vrais moniteurs**. On glisse les fenêtres de l'un à
+  l'autre normalement, sans aucune duplication.
+- Le pilote Parsec Virtual Display (déjà installé) fournit les deux écrans
+  latéraux en 1920×1080. Les écrans Parsec existants (par exemple celui de
+  ParsecVDisplay.exe) sont réutilisés. Seuls les écrans manquants sont créés,
+  et seuls ceux-là sont supprimés à la fermeture.
+- Les lunettes sont placées tout à droite dans la disposition Windows : le
+  curseur n'y arrive qu'en dépassant l'écran droit.
+- Le curseur Windows est dessiné dans la capture avec sa vraie forme (flèche,
+  texte, redimensionnement…). **Le curseur système n'est jamais modifié.**
+- Le panneau qui contient le curseur est entouré d'un cadre bleu.
+- Le suivi de tête est celui de la V0.3.5 (gravité et stabilisation).
+
+## Architecture : trois processus
+
+| Processus | Rôle | Pourquoi |
+|---|---|---|
+| `spatial_v04.py` | OpenGL, capture, rendu | — |
+| `imu_worker.py` | SDK RayNeo (mono-thread) | Plantages natifs du SDK (V0.3.4) |
+| `display_worker.py` | Écrans Parsec, disposition, restauration | Plantages natifs pendant les changements de topologie |
+
+Si l'application plante, `display_worker` détecte la fermeture du pipe,
+supprime les écrans virtuels et restaure la disposition. Un fichier d'état
+(`logs/display_state.json`) permet en dernier recours d'exécuter
+`Restaurer-Ecrans-V04.bat`.
+
+## Bugs trouvés et corrigés pendant le développement
+
+1. **Corruption mémoire avec le pilote Parsec** (présente aussi dans l'ancien
+   `virtual_display.py`) :
+   - Un `DeviceIoControl` overlapped qui dépassait son délai rendait la main.
+     Python libérait alors les tampons pendant que le pilote les utilisait
+     encore, d'où un plantage aléatoire plus tard.
+   - Correction : annulation de l'opération, puis attente réelle de sa fin
+     avant de libérer les tampons.
+2. **Annuler une suppression d'écran l'empêche de se faire.** Une suppression
+   prend jusqu'à 3 s, d'où un délai de 15 s pour l'ajout et la suppression.
+3. **Les noms `\\.\DISPLAYn` changent à chaque modification de topologie.**
+   Les écrans sont maintenant identifiés par leur identité : écran principal,
+   EDID TCL03D4 des lunettes, EDID PSCCDD0 de Parsec.
+4. **Appels Win32 non typés en 64 bits** (handles tronqués) : tout est typé
+   dans `parsec_vdd.py` et `displays.py`. `DEVMODEW` a désormais sa taille
+   exacte (220 octets).
+
+## Performances mesurées (ce PC)
+
+| Mesure | Valeur |
+|---|---|
+| Rendu | 60 FPS |
+| Capture, les 3 panneaux visibles | 23 FPS chacun (BitBlt, environ 41 ms par capture en parallèle) |
+| Capture, panneaux hors du champ de vision | 2 FPS |
+| Capture d'un panneau visible quand un autre est hors champ | 26 FPS |
+
+## Réglages (`config.py`)
+
+- `PANELS` : écran, angle (`yaw_deg`, `None` = automatique), hauteur
+  (`pitch_deg`), distance et taille (`scale`) de chaque panneau.
+- `PANEL_GAP_DEG` : espace entre les panneaux.
+- `CAPTURE_FPS` : cadence de capture.
+
+## Tests
+
+- `Tests-V04.bat` : 55 tests automatiques.
+- Tests de bout en bout sur ce PC (rendu sur l'écran du PC, lunettes en mode
+  dupliquer) : 2 exécutions, aucun plantage, écrans restaurés à l'identique.
+
+## À vérifier physiquement
+
+1. Win+P > **Étendre**. Si les lunettes sont en mode Dupliquer, le programme
+   refuse de démarrer et l'explique.
+2. `Lancer-V04.bat` : barre verte, puis mettre les lunettes et Ctrl+Alt+R.
+3. Tourner la tête à gauche et à droite : les trois panneaux doivent rester
+   fixes.
+4. Glisser une fenêtre du centre vers la gauche et la droite. Vérifier le
+   curseur et le cadre bleu.
+5. Quitter (Ctrl+Alt+Q) : les écrans virtuels disparaissent et la
+   disposition revient. En cas de problème : `Restaurer-Ecrans-V04.bat`.
+
+## Pistes suivantes
+
+- La capture à 23 FPS avec trois panneaux visibles : passer à DXGI Desktop
+  Duplication (GPU) pour atteindre 60 FPS.
+- Ajustement des panneaux en direct (raccourcis), puis interface V0.5.
