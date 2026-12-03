@@ -79,7 +79,7 @@ YAW_DECAY = 1.0  # No decay
 # Fixed bias calibration at startup (first 500 samples = ~1 second).
 # No auto-bias during use — it corrupts the bias with movement data.
 # User can recenter with Ctrl+Alt+R.
-BIAS_SAMPLES = 500
+BIAS_SAMPLES = 1500
 
 # ── IMU Tracker ──────────────────────────────────────────────────────────────
 
@@ -112,7 +112,8 @@ class ImuTracker:
         self._gyro_bias = np.zeros(3)
         self._bias_count = 0
         self._bias_done = False
-        self._last_tick = 0
+        self._last_tick = None
+        self._calibration_samples = []
         self._cf_initialized = False
 
         # Output deadzone state
@@ -175,6 +176,7 @@ class ImuTracker:
         self.connected = True
         self._running = True
         self._thread = threading.Thread(target=self._poll_loop, daemon=True)
+        print('IMU: keep glasses stationary for 3 seconds to calibrate.', flush=True)
         self._thread.start()
 
         # Ensure SDK cleanup on any exit (crash, Ctrl+C, sys.exit)
@@ -199,6 +201,19 @@ class ImuTracker:
             gyro = np.array([s.gyroRad[0], s.gyroRad[1], s.gyroRad[2]])
             accel = np.array([s.acc[0], s.acc[1], s.acc[2]])
 
+            # Require three seconds of stationary samples before tracking.
+            if not self._bias_done:
+                if np.linalg.norm(gyro) > 0.015:
+                    self._calibration_samples.clear()
+                    continue
+                self._calibration_samples.append(gyro)
+                if len(self._calibration_samples) < BIAS_SAMPLES:
+                    continue
+                self._gyro_bias = np.mean(self._calibration_samples, axis=0)
+                self._bias_done = True
+                self._last_tick = int(s.tick)
+                print("IMU calibrated; put on glasses and recenter (Ctrl+Alt+R).", flush=True)
+
             # ── Initialize orientation from accel on first sample ──
             if not self._cf_initialized:
                 ax, ay, az = accel
@@ -222,12 +237,15 @@ class ImuTracker:
             self._last_gyro_mag = float(np.sqrt(np.sum(gc * gc)))
 
             # ── Compute dt ──
-            dt = 0.002
-            if self._last_tick > 0 and s.tick > self._last_tick:
-                dt_t = (s.tick - self._last_tick) / 1000.0
-                if 0.0001 < dt_t < 0.1:
-                    dt = dt_t
-            self._last_tick = s.tick
+            # Measured device clock: 10,000 ticks per second.
+            tick = int(s.tick)
+            delta = (tick - self._last_tick) & 0xffffffff if self._last_tick is not None else 20
+            self._last_tick = tick
+            if delta == 0:
+                continue
+            if delta > 1000:
+                continue
+            dt = delta / 10000.0
 
             gx, gy, gz = gc
 
@@ -253,7 +271,7 @@ class ImuTracker:
             # ── Output update ──
             a = EMA_ALPHA
             with self._lock:
-                self._yaw = self._raw_yaw
+                self._yaw += a * (self._raw_yaw - self._yaw)
                 self._pitch = a * self._raw_pitch + (1 - a) * self._pitch
                 rd = (self._raw_roll - self._roll + np.pi) % (2*np.pi) - np.pi
                 self._roll += rd * a
@@ -268,7 +286,8 @@ class ImuTracker:
 
     def recenter(self):
         with self._lock:
-            self._ref_yaw = self._yaw
+            self._ref_yaw = self._raw_yaw
+            self._yaw = self._raw_yaw
             self._ref_pitch = self._pitch
             self._ref_roll = self._roll
 
