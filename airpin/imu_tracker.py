@@ -16,7 +16,8 @@ from ctypes import (
 )
 
 import config
-from airpin.quaternion_tracking import integrate, view_matrix
+from collections import deque
+from airpin.quaternion_tracking import integrate, view_matrix, gravity_feedback
 from airpin.gyro_calibration import GyroCalibrator
 
 # ── SDK C types ──────────────────────────────────────────────────────────────
@@ -124,6 +125,17 @@ class ImuTracker:
         # Diagnostics (V0.3.4)
         self._dll_dir_handles = []      # keep os.add_dll_directory cookies alive
         self._evt = RAYNEO_Event()
+        # Gravity correction (V0.3.5)
+        self.gravity_enabled = getattr(config, "GRAVITY_CORRECTION", True)
+        self.gravity_kp = getattr(config, "GRAVITY_KP", 0.5)
+        self.gravity_ki = getattr(config, "GRAVITY_KI", 0.05)
+        self._accel_window = deque(maxlen=250)
+        self._g_ref = None
+        self._g_norm = None
+        self._g_integral = np.zeros(3)
+        self._g_err = 0.0
+        self._g_used = 0
+        self._g_skipped = 0
         self._threaded = True
         self.dll_path = None
         self.sdk_results = {}           # call name -> return code
@@ -316,9 +328,19 @@ class ImuTracker:
 
         # Require three seconds of stationary samples before tracking.
         if not self._calibrator.done:
-            if not self._calibrator.add(gyro):
+            resets = self._calibrator.resets
+            done = self._calibrator.add(gyro)
+            if self._calibrator.resets != resets:
+                self._accel_window.clear()
+            self._accel_window.append(accel)
+            if not done:
                 return True
             self._gyro_bias = self._calibrator.bias.copy()
+            # Reference "up" = mean accelerometer while still; q = identity now.
+            mean_acc = np.mean(self._accel_window, axis=0)
+            self._g_norm = float(np.linalg.norm(mean_acc))
+            if self._g_norm > 1e-6:
+                self._g_ref = mean_acc / self._g_norm
             self._last_tick = int(s.tick)
             print("IMU calibrated (bias %s, %d resets); put on glasses and recenter (Ctrl+Alt+R)."
                   % (np.round(self._gyro_bias, 5), self._calibrator.resets), flush=True)
@@ -380,7 +402,17 @@ class ImuTracker:
         # ── Output update ──
         a = EMA_ALPHA
         with self._lock:
-            self._q = integrate(self._q, gc, dt)
+            omega = gc
+            if self.gravity_enabled and self._g_ref is not None:
+                omega, self._g_integral, err = gravity_feedback(
+                    self._q, accel, self._g_ref, gc, dt, self.gravity_kp, self.gravity_ki,
+                    self._g_integral, self._g_norm)
+                if err is None:
+                    self._g_skipped += 1
+                else:
+                    self._g_used += 1
+                    self._g_err = err
+            self._q = integrate(self._q, omega, dt)
             self._yaw += a * (self._raw_yaw - self._yaw)
             self._pitch = a * self._raw_pitch + (1 - a) * self._pitch
             rd = (self._raw_roll - self._roll + np.pi) % (2*np.pi) - np.pi
@@ -442,6 +474,12 @@ class ImuTracker:
             "last_tick_delta": self.last_tick_delta,
             "dropped_dt": self.dropped_dt,
             "q": q,
+            "grav_on": bool(self.gravity_enabled and self._g_ref is not None),
+            "grav_err_deg": round(float(np.degrees(self._g_err)), 3),
+            "grav_bias_learned": [round(float(x), 5) for x in self._g_integral],
+            "grav_used": self._g_used,
+            "grav_skipped": self._g_skipped,
+            "g_norm": round(self._g_norm, 4) if self._g_norm else None,
         }
         d.update(self._calibrator.snapshot())
         return d

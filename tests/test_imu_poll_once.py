@@ -33,7 +33,7 @@ class FakeSdk:
         s.tick = 1000 + 20 * self.i
         moving = self.i >= self.n_still + 4
         s.gyroRad[0], s.gyroRad[1], s.gyroRad[2] = 0.0, (self.rate if moving else 0.0), 0.0
-        s.acc[0], s.acc[1], s.acc[2] = 0.0, 0.0, 9.8
+        s.acc[0], s.acc[1], s.acc[2] = 0.0, 9.8, 0.0   # gravity along +Y as on the glasses
         self.i += 1
         return 0
 

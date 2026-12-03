@@ -35,3 +35,32 @@ def view_matrix(q,reference,yaw_sign=1,pitch_sign=1):
     view=np.eye(4,dtype=np.float32)
     view[:3,:3]=basis@relative.T@basis
     return view
+
+
+def gravity_feedback(q, accel, g_ref, omega, dt, kp, ki, integral, g_norm, g_tol=0.15):
+    """Mahony-style tilt correction (V0.3.5).
+
+    q        current orientation (body -> reference frame)
+    accel    accelerometer sample (body frame, any unit)
+    g_ref    unit "up" vector measured by the accelerometer in the reference
+             frame (frame where q = identity, i.e. during calibration)
+    omega    bias-corrected gyro (rad/s, body frame)
+    integral running bias estimate (rad/s) learned from gravity
+    g_norm   accelerometer magnitude at rest; samples whose magnitude differs
+             by more than g_tol (relative) are linear accelerations: skipped.
+
+    Returns (corrected omega, new integral, error_angle_rad or None).
+    Gravity only observes pitch/roll; yaw is left untouched by construction
+    (the error vector is perpendicular to gravity).
+    """
+    n = float(np.linalg.norm(accel))
+    if n < 1e-6 or abs(n - g_norm) > g_tol * g_norm:
+        return omega + integral, integral, None
+    a = np.asarray(accel, dtype=float) / n
+    v = rotation_matrix(q).T @ g_ref        # predicted "up" in body frame
+    e = np.cross(a, v)
+    integral = integral + ki * e * dt
+    limit = 0.05                             # rad/s, never learn more than ~3 deg/s
+    integral = np.clip(integral, -limit, limit)
+    err = math.asin(min(1.0, float(np.linalg.norm(e))))
+    return omega + kp * e + integral, integral, err

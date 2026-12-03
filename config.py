@@ -59,6 +59,7 @@ HOTKEYS = {
     'panel_left':     (MOD_CTRL | MOD_ALT, 0x25),  # Ctrl+Alt+Left arrow (VK_LEFT)
     'panel_right':    (MOD_CTRL | MOD_ALT, 0x27),  # Ctrl+Alt+Right arrow (VK_RIGHT)
     'quit':           (MOD_CTRL | MOD_ALT, ord('Q')),
+    'toggle_stabilizer': (MOD_CTRL | MOD_ALT, ord('S')),
 }
 
 # Zoom settings
@@ -69,3 +70,17 @@ ZOOM_MAX = 3.0
 
 # Panel spacing (pixels between panels)
 PANEL_GAP = 50
+
+# V0.3.5 gravity (tilt) correction of the 3DoF quaternion.
+# KP: how fast pitch/roll are pulled back to the accelerometer's vertical
+# (rad/s per rad of error). KI: how fast the residual gyro bias is learned.
+GRAVITY_CORRECTION = True
+GRAVITY_KP = 0.5
+GRAVITY_KI = 0.05
+
+# V0.3.5 stabilisation (adaptive One Euro filter on the head orientation).
+# MIN_CUTOFF (Hz): smoothing when the head is still (lower = steadier, more lag).
+# BETA: how fast smoothing disappears when the head moves (higher = less lag).
+STABILIZER_ENABLED = True
+STABILIZER_MIN_CUTOFF = 0.6
+STABILIZER_BETA = 20.0

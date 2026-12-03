@@ -156,6 +156,12 @@ def main():
               "Close it (Task Manager > python.exe) and retry." % (other or "?"), flush=True)
         shutdown(None, EXIT_LOCKED)
 
+    # 1 ms timer resolution: Rayneo_PollEvent(2 ms) otherwise waits up to
+    # 15.6 ms, which made poses irregular (~96/s instead of 120/s).
+    try:
+        ctypes.WinDLL("winmm").timeBeginPeriod(1)
+    except Exception:
+        pass
     stdin = StdinWatcher(enabled=not console)
     tracker = None
     code = EXIT_OK
@@ -201,10 +207,10 @@ def main():
                           % (diag["poll_rc"], diag["event_types"]), flush=True)
                 if console and now >= next_console:
                     next_console = now + 1.0
-                    print("  t=%5.1fs samples=%6d rate=%5.1fHz |g|=%.4f cal=%3d%% resets=%d (%s) q=%s"
+                    print("  t=%5.1fs samples=%6d rate=%5.1fHz |g|=%.4f cal=%3d%% resets=%d (%s) q=%s grav_err=%.2fdeg bias=%s"
                           % (diag["uptime"], diag["samples"], diag["rate_hz"], diag["gyro_mag"],
                              diag["cal_progress"] * 100, diag["cal_resets"], diag["cal_last_reset"] or "-",
-                             diag["q"]), flush=True)
+                             diag["q"], diag.get("grav_err_deg", 0), diag.get("grav_bias_learned")), flush=True)
             if tracker._bias_done and not console:
                 q = tracker._q
                 print("POSE " + ",".join(repr(float(x)) for x in q), flush=True)

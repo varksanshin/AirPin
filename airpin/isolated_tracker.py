@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 import numpy as np
 from airpin.quaternion_tracking import view_matrix
+from airpin.stabilizer import QuaternionOneEuro, angle_between
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -42,8 +43,13 @@ def parse_pose(text):
 
 
 class IsolatedTracker:
-    def __init__(self, command=None, log=None):
+    def __init__(self, command=None, log=None, stabilizer=None):
         self._lock = threading.Lock()
+        self.stabilizer = stabilizer          # QuaternionOneEuro or None
+        self.stabilize = stabilizer is not None
+        self._q_raw = np.array([1., 0., 0., 0.])
+        self._jitter_raw = []                 # per-pose angular steps (rad) for stats
+        self._jitter_out = []
         self._q = np.array([1., 0., 0., 0.])
         self._reference = self._q.copy()
         self.ready = threading.Event()
@@ -85,10 +91,22 @@ class IsolatedTracker:
                     if q is None:
                         self.bad_lines += 1
                         continue
+                    now = time.monotonic()
                     with self._lock:
-                        self._q = q
+                        out = q
+                        if self.stabilizer is not None:
+                            filtered = self.stabilizer.update(q, now)
+                            if self.stabilize:
+                                out = filtered
+                        if self.pose_count:
+                            self._jitter_raw.append(angle_between(self._q_raw, q))
+                            self._jitter_out.append(angle_between(self._q, out))
+                            if len(self._jitter_raw) > 2000:
+                                del self._jitter_raw[:1000], self._jitter_out[:1000]
+                        self._q_raw = q
+                        self._q = out
                         self.pose_count += 1
-                        self.last_pose_time = time.monotonic()
+                        self.last_pose_time = now
                         if not self.ready.is_set():
                             self._reference = q.copy()
                             self.ready.set()
@@ -175,6 +193,23 @@ class IsolatedTracker:
         if self.text_lines:
             reasons.append("Derniers messages du worker: " + " || ".join(self.text_lines[-5:]))
         return "\n".join(reasons) or "Cause inconnue (voir le fichier log)."
+
+    def set_stabilize(self, enabled):
+        with self._lock:
+            self.stabilize = bool(enabled) and self.stabilizer is not None
+            self._q = self.stabilizer.q.copy() if self.stabilize and self.stabilizer.q is not None else self._q_raw.copy()
+
+    def jitter_stats(self):
+        """Median/95th percentile angular step between poses, in degrees,
+        raw vs displayed, since the last call. Head still: displayed << raw."""
+        with self._lock:
+            raw, out = self._jitter_raw, self._jitter_out
+            self._jitter_raw, self._jitter_out = [], []
+        if not raw:
+            return None
+        r, o = np.degrees(raw), np.degrees(out)
+        return {"raw_med": float(np.median(r)), "raw_p95": float(np.percentile(r, 95)),
+                "out_med": float(np.median(o)), "out_p95": float(np.percentile(o, 95)), "n": len(r)}
 
     def recenter(self):
         with self._lock:
