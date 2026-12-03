@@ -6,6 +6,11 @@ class PanelGeom:
     def __init__(self, screen, yaw_deg, pitch_deg, distance, half_w, half_h):
         self.screen, self.yaw_deg, self.pitch_deg = screen, yaw_deg, pitch_deg
         self.distance, self.half_w, self.half_h = distance, half_w, half_h
+        self.pitch_offset_deg = 0.0       # arc elevation set by the recentre (V0.4.2)
+
+    @property
+    def elevation_deg(self):
+        return self.pitch_deg + self.pitch_offset_deg
 
     @property
     def half_angle_deg(self):
@@ -13,7 +18,7 @@ class PanelGeom:
 
     def center(self):
         """Panel centre in world space (OpenGL: x right, y up, -z forward)."""
-        y, p = math.radians(self.yaw_deg), math.radians(self.pitch_deg)
+        y, p = math.radians(self.yaw_deg), math.radians(self.elevation_deg)
         return (-self.distance * math.cos(p) * math.sin(y),
                 self.distance * math.sin(p),
                 -self.distance * math.cos(p) * math.cos(y))

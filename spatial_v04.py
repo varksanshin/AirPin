@@ -167,7 +167,7 @@ def main():
             if "quit" in pressed: running = False
             if "recenter" in pressed:
                 tracker.recenter()
-                log("Recentrage.")
+                log("Recentrage (niveau, hauteur de l arc %.1f deg)." % tracker.arc_pitch_deg)
             if "toggle_tracking" in pressed: tracking = not tracking
             if "invert_yaw" in pressed: yaw_sign *= -1
             if "toggle_pitch" in pressed: pitch_sign *= -1
@@ -199,7 +199,9 @@ def main():
                 glLoadMatrixf(view.flatten(order='F'))
                 fw = view[:3, :3].T @ [0.0, 0.0, -1.0]
                 forward = (float(fw[0]), float(fw[1]), float(fw[2]))
+            arc_pitch = tracker.arc_pitch_deg * pitch_sign if tracking else 0.0
             for p in geoms:
+                p.pitch_offset_deg = arc_pitch
                 feed = feeds.get(p.screen)
                 if feed is None:
                     continue
@@ -216,7 +218,7 @@ def main():
                     uploads += 1
                 glPushMatrix()
                 glRotatef(p.yaw_deg, 0, 1, 0)
-                glRotatef(p.pitch_deg, 1, 0, 0)
+                glRotatef(p.elevation_deg, 1, 0, 0)
                 glColor3f(1, 1, 1)
                 glBegin(GL_QUADS)
                 for u, v, x, y in [(0, 1, -p.half_w, -p.half_h), (1, 1, p.half_w, -p.half_h),

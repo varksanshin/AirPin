@@ -119,5 +119,59 @@ class RealMotion(unittest.TestCase):
         self.assertLess(results[True][0], 2.0)
 
 
+
+
+
+
+def heading_deg(q):
+    f = rotation_matrix(q) @ np.array([0.0, 0.0, -1.0])
+    return math.degrees(math.atan2(-f[0], -f[2]))
+
+
+def pitched(deg):
+    """Quaternion of the head pitched by deg about body X."""
+    h = math.radians(deg) / 2
+    return np.array([math.cos(h), math.sin(h), 0.0, 0.0])
+
+
+class YawDrift(unittest.TestCase):
+    """V0.4.2: screens slid left at 0.2-0.3 deg/s (physical test 2026-12-03).
+    The learned bias had a component along the vertical, invisible to gravity."""
+    LOGGED_INTEGRAL = np.array([-0.0020, 0.0035, 0.0013])   # STAT t=100-140 s
+
+    def hold(self, q, integral, seconds=60):
+        accel = G * (rotation_matrix(q).T @ UP)              # true gravity, head still
+        h0 = heading_deg(q)
+        for _ in range(int(seconds / DT)):
+            omega, integral, _ = gravity_feedback(q, accel, UP, np.zeros(3), DT, KP, KI, integral, G)
+            q = integrate(q, omega, DT)
+        return heading_deg(q) - h0, q, integral
+
+    def test_logged_state_no_longer_drifts(self):
+        drift, q, integral = self.hold(pitched(-17), self.LOGGED_INTEGRAL.copy())
+        self.assertLess(abs(drift), 0.5)                     # was ~12 deg in 60 s
+        up_body = rotation_matrix(q).T @ UP
+        self.assertAlmostEqual(float(integral @ up_body), 0.0, places=6)
+
+    def test_horizontal_bias_still_learned_when_pitched(self):
+        # A real pitch-axis gyro bias (horizontal) must still be compensated.
+        bias = np.array([math.radians(-0.8), 0, 0])
+        q = pitched(-17)
+        integral = np.zeros(3)
+        for _ in range(int(60 / DT)):
+            omega, integral, _ = gravity_feedback(q, G * (rotation_matrix(pitched(-17)).T @ UP), UP,
+                                                  bias.copy(), DT, KP, KI, integral, G)
+            q = integrate(q, omega, DT)
+        self.assertLess(tilt_deg(q, UP, G * (rotation_matrix(pitched(-17)).T @ UP)), 0.2)
+        self.assertAlmostEqual(integral[0], -bias[0], places=3)
+
+    def test_skipped_samples_do_not_keep_vertical_bias(self):
+        q = pitched(-17)
+        omega, integral, err = gravity_feedback(q, np.zeros(3), UP, np.zeros(3), DT, KP, KI,
+                                                self.LOGGED_INTEGRAL.copy(), G)
+        self.assertIsNone(err)
+        self.assertAlmostEqual(float(integral @ (rotation_matrix(q).T @ UP)), 0.0, places=9)
+
+
 if __name__ == "__main__":
     unittest.main()

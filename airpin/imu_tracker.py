@@ -480,6 +480,8 @@ class ImuTracker:
             "grav_used": self._g_used,
             "grav_skipped": self._g_skipped,
             "g_norm": round(self._g_norm, 4) if self._g_norm else None,
+            # vertical in the reference frame: the 3D process recentres level on it
+            "g_ref": [round(float(x), 6) for x in self._g_ref] if self._g_ref is not None else None,
         }
         d.update(self._calibrator.snapshot())
         return d

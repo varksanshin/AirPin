@@ -115,3 +115,36 @@ Parsec (celui de ParsecVDisplay.exe), et non l'écran du PC.
 - La capture à 23 FPS avec trois panneaux visibles : passer à DXGI Desktop
   Duplication (GPU) pour atteindre 60 FPS.
 - Ajustement des panneaux en direct (raccourcis), puis interface V0.5.
+
+## V0.4.2 : dérive vers la gauche et écrans latéraux obliques
+
+Problèmes signalés pendant le test physique de la V0.4.1 :
+- l'écran glisse lentement vers la gauche ;
+- les écrans latéraux paraissent obliques, avec un décalage vers le bas à
+  gauche.
+
+7. **Glissement vers la gauche** de 0,2 à 0,3 °/s, mesuré dans le journal du
+   test.
+   - Cause : le gyroscope n'y est pour rien. Son biais calibré est d'environ
+     0,005 °/s.
+   - Le coupable est la correction de gravité de la V0.3.5. Elle apprend un
+     biais au fil des mouvements de tête. Quand la tête s'incline, une partie
+     de ce biais se retrouve sur l'axe vertical. La gravité ne voit pas cet
+     axe, donc rien ne la corrigeait.
+   - Dans le journal, cette part explique 80 à 90 % de la dérive mesurée.
+   - Correction : le biais appris reste toujours perpendiculaire à la
+     verticale.
+   - La simulation de l'état du journal donnait 12,8° de dérive en 60 s ;
+     elle donne maintenant moins de 0,5°.
+8. **Écrans latéraux obliques.**
+   - Cause : le recentrage (Ctrl+Alt+R) prenait l'orientation complète de la
+     tête, y compris son inclinaison vers le bas (environ 17° en regardant le
+     PC). Tout l'arc des panneaux tournait autour d'un axe penché.
+   - Correction : le recentrage est maintenant à niveau. Il ne garde que la
+     direction horizontale, la verticale venant de la gravité.
+   - L'arc est placé à la hauteur du regard. Les panneaux, sur un cône
+     autour de vous, vous font face sans être penchés.
+   - Le journal indique la hauteur de l'arc à chaque recentrage.
+9. Tests : 73 tests automatiques, dont les rotations combinées avec retour à
+   l'orientation initiale et des lunettes calibrées posées de travers.
+   Lanceur : `Lancer-V042.bat`.

@@ -5,6 +5,7 @@ imu_worker.py, keeps the last diagnostics, the child exit code and every
 non-POSE line in a persistent log, and can explain *why* no pose arrived.
 """
 import json
+import math
 import os
 import subprocess
 import sys
@@ -12,7 +13,7 @@ import threading
 import time
 from pathlib import Path
 import numpy as np
-from airpin.quaternion_tracking import view_matrix
+from airpin.quaternion_tracking import view_matrix, level_reference
 from airpin.stabilizer import QuaternionOneEuro, angle_between
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -52,6 +53,9 @@ class IsolatedTracker:
         self._jitter_out = []
         self._q = np.array([1., 0., 0., 0.])
         self._reference = self._q.copy()
+        self.g_ref = None                     # vertical (reference frame), from STAT
+        self.arc_pitch_deg = 0.0              # head elevation at the last recentre
+        self._leveled = False
         self.ready = threading.Event()
         self.process = None
         self.reader = None
@@ -119,6 +123,11 @@ class IsolatedTracker:
                     with self._lock:
                         self.status = status
                         self.status_time = time.monotonic()
+                        g = status.get("g_ref")
+                        if g and self.g_ref is None:
+                            self.g_ref = np.array(g, dtype=float)
+                            if self.ready.is_set() and not self._leveled:
+                                self._set_reference(self._reference)   # level the initial one
                     self.log("[IMU-STAT] " + line[5:])
                 else:
                     self.text_lines = (self.text_lines + [line])[-50:]
@@ -211,9 +220,19 @@ class IsolatedTracker:
         return {"raw_med": float(np.median(r)), "raw_p95": float(np.percentile(r, 95)),
                 "out_med": float(np.median(o)), "out_p95": float(np.percentile(o, 95)), "n": len(r)}
 
+    def _set_reference(self, q):
+        """Level recentre when the vertical is known (see level_reference)."""
+        if self.g_ref is None:
+            self._reference = q.copy()
+            self.arc_pitch_deg = 0.0
+            return
+        self._reference, elevation = level_reference(q, self.g_ref)
+        self.arc_pitch_deg = math.degrees(elevation)
+        self._leveled = True
+
     def recenter(self):
         with self._lock:
-            self._reference = self._q.copy()
+            self._set_reference(self._q)
 
     def get_view_matrix(self, yaw_sign=1, pitch_sign=1):
         with self._lock:
