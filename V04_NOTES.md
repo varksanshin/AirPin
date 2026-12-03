@@ -51,6 +51,31 @@ supprime les écrans virtuels et restaure la disposition. Un fichier d'état
    dans `parsec_vdd.py` et `displays.py`. `DEVMODEW` a désormais sa taille
    exacte (220 octets).
 
+## V0.4.1 : correctif « lunettes en mode DUPLIQUER »
+
+Votre configuration habituelle : les lunettes dupliquent un écran virtuel
+Parsec (celui de ParsecVDisplay.exe), et non l'écran du PC.
+
+5. **Faux refus au démarrage.** La V0.4 croyait que les lunettes dupliquaient
+   l'écran du PC.
+   - Correction : l'écran qui alimente les lunettes est reconnu par tous ses
+     moniteurs. Le programme force alors le mode Étendre lui-même, sans
+     Win+P.
+   - Le refus ne reste que si les lunettes dupliquent réellement l'écran
+     principal.
+6. **Écran droit placé après les lunettes** (x = 5760 au lieu de 1920).
+   - Cause : Windows ne sépare le miroir qu'à l'ajout d'un écran virtuel.
+     L'écran Parsec libéré devenait alors un troisième écran latéral, et
+     l'attribution des rôles se basait sur l'ordre de la liste.
+   - Correction : la topologie est relue après chaque création, si bien
+     qu'un seul écran est créé au lieu de deux.
+   - Les rôles sont attribués d'après les positions prévues.
+   - Un éventuel écran Parsec en trop est rangé à droite des lunettes.
+   - Vérifié avec les lunettes branchées : gauche -1920, PC 0, droite 1920,
+     lunettes 3840. Rendu à 60 FPS et écrans restaurés à l'identique.
+   - 7 tests automatiques ajoutés (`tests/test_workspace_layout.py`), dont le
+     cas exact du journal fautif.
+
 ## Performances mesurées (ce PC)
 
 | Mesure | Valeur |
@@ -69,14 +94,14 @@ supprime les écrans virtuels et restaure la disposition. Un fichier d'état
 
 ## Tests
 
-- `Tests-V04.bat` : 55 tests automatiques.
+- `Tests-V04.bat` : 62 tests automatiques.
 - Tests de bout en bout sur ce PC (rendu sur l'écran du PC, lunettes en mode
   dupliquer) : 2 exécutions, aucun plantage, écrans restaurés à l'identique.
 
 ## À vérifier physiquement
 
-1. Win+P > **Étendre**. Si les lunettes sont en mode Dupliquer, le programme
-   refuse de démarrer et l'explique.
+1. Rien à préparer : si les lunettes dupliquent un écran Parsec, le programme
+   passe lui-même en mode Étendre (et restaure tout à la fermeture).
 2. `Lancer-V04.bat` : barre verte, puis mettre les lunettes et Ctrl+Alt+R.
 3. Tourner la tête à gauche et à droite : les trois panneaux doivent rester
    fixes.
