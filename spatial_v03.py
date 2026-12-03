@@ -45,7 +45,7 @@ def main():
             raise RuntimeError("Capture impossible")
         w,h = sizes[target]
         pygame.display.set_mode((w,h), pygame.OPENGL | pygame.DOUBLEBUF | pygame.FULLSCREEN, display=target)
-        pygame.display.set_caption("RayNeo Spatial V0.3")
+        pygame.display.set_caption("RayNeo Spatial V0.3.1")
         glViewport(0,0,w,h)
         glClearColor(0,0,0,1)
         glEnable(GL_TEXTURE_2D)
@@ -76,7 +76,6 @@ def main():
             if "zoom_out" in pressed: zoom=max(.3,zoom-.1)
             if "zoom_reset" in pressed: zoom=1.0
             if not tracker.connected: break
-            yaw,pitch,roll=tracker.get_orientation() if tracking else (0,0,0)
             frame=capture.slot.pixel_data
             glClear(GL_COLOR_BUFFER_BIT)
             glMatrixMode(GL_PROJECTION)
@@ -85,9 +84,9 @@ def main():
             gluPerspective(vfov,w/h,.05,100)
             glMatrixMode(GL_MODELVIEW)
             glLoadIdentity()
-            glRotatef(-math.degrees(roll),0,0,1)
-            glRotatef(-pitch_sign*math.degrees(pitch),1,0,0)
-            glRotatef(-yaw_sign*math.degrees(yaw),0,1,0)
+            if tracking:
+                # OpenGL expects column-major memory, not numpy row-major.
+                glLoadMatrixf(tracker.get_view_matrix(yaw_sign,pitch_sign).flatten(order='F'))
             if frame is not None:
                 fh,fw=frame.shape[:2]
                 glBindTexture(GL_TEXTURE_2D,texture)
