@@ -149,10 +149,18 @@ def main():
         aspects = {role: d.h / d.w for role, d in screens.items()}
 
         zoom, tracking, yaw_sign, pitch_sign = 1.0, True, 1, 1
-        geoms = layout(config.PANELS, config.FOV_HORIZONTAL_DEG, aspects, zoom,
-                       config.PANEL_GAP_DEG, config.PANEL_BASE_WIDTH_FRACTION)
-        log("Panneaux: " + ", ".join("%s yaw=%.1f deg pitch=%.1f d=%.1fm largeur=%.2fm"
-                                     % (p.screen, p.yaw_deg, p.pitch_deg, p.distance, 2 * p.half_w) for p in geoms))
+
+        def make_layout(zoom, arc_pitch):
+            """Panel angles depend on the arc height (V0.4.4: overlap when looking down)."""
+            g = layout(config.PANELS, config.FOV_HORIZONTAL_DEG, aspects, zoom,
+                       config.PANEL_GAP_DEG, config.PANEL_BASE_WIDTH_FRACTION, arc_pitch)
+            log("Panneaux (arc %.1f deg): " % arc_pitch
+                + ", ".join("%s yaw=%.1f deg hauteur=%.1f d=%.1fm largeur=%.2fm"
+                            % (p.screen, p.yaw_deg, p.elevation_deg, p.distance, 2 * p.half_w) for p in g))
+            return g
+
+        layout_key = (zoom, 0.0)
+        geoms = make_layout(*layout_key)
         vfov = math.degrees(2 * math.atan(math.tan(math.radians(config.FOV_HORIZONTAL_DEG / 2)) / (w / h)))
         clock = pygame.time.Clock()
         running = True
@@ -178,8 +186,6 @@ def main():
                 if "zoom_in" in pressed: zoom = min(1.8, zoom + .1)
                 if "zoom_out" in pressed: zoom = max(.3, zoom - .1)
                 if "zoom_reset" in pressed: zoom = 1.0
-                geoms = layout(config.PANELS, config.FOV_HORIZONTAL_DEG, aspects, zoom,
-                               config.PANEL_GAP_DEG, config.PANEL_BASE_WIDTH_FRACTION)
             if not tracker.connected:
                 if tracker.reader:
                     tracker.reader.join(timeout=2)
@@ -199,9 +205,11 @@ def main():
                 glLoadMatrixf(view.flatten(order='F'))
                 fw = view[:3, :3].T @ [0.0, 0.0, -1.0]
                 forward = (float(fw[0]), float(fw[1]), float(fw[2]))
-            arc_pitch = tracker.arc_pitch_deg * pitch_sign if tracking else 0.0
+            arc_pitch = round(tracker.arc_pitch_deg * pitch_sign, 3) if tracking else 0.0
+            if (zoom, arc_pitch) != layout_key:
+                layout_key = (zoom, arc_pitch)
+                geoms = make_layout(*layout_key)
             for p in geoms:
-                p.pitch_offset_deg = arc_pitch
                 feed = feeds.get(p.screen)
                 if feed is None:
                     continue

@@ -62,5 +62,46 @@ class WindowsLayout(unittest.TestCase):
         self.assertNotIn("glasses", plan_layout((1920, 1080), (1920, 1080), (1920, 1080), None))
 
 
+
+
+class ArcHeightNoOverlap(unittest.TestCase):
+    """V0.4.4: panels overlapped (up to 6 deg) after a level recentre while
+    looking down at the laptop (arc -17 to -33 deg in the physical test)."""
+
+    @staticmethod
+    def azimuths(g):
+        import numpy as np
+
+        def rot(axis, deg):
+            a = math.radians(deg)
+            c, s = math.cos(a), math.sin(a)
+            if axis == "x":
+                return np.array([[1, 0, 0], [0, c, -s], [0, s, c]])
+            return np.array([[c, 0, s], [0, 1, 0], [-s, 0, c]])
+        m = rot("y", g.yaw_deg) @ rot("x", g.elevation_deg)      # same as the renderer
+        out = []
+        for x in (-g.half_w, g.half_w):
+            for y in (-g.half_h, g.half_h):
+                v = m @ [x, y, -g.distance]
+                out.append(math.degrees(math.atan2(-v[0], -v[2])))
+        return min(out), max(out)
+
+    def test_gap_kept_for_every_arc_height_and_zoom(self):
+        panels = [{"screen": s, "yaw_deg": 0.0 if s == "center" else None} for s in ("left", "center", "right")]
+        aspects = {"left": 9 / 16, "center": 9 / 16, "right": 9 / 16}
+        for zoom in (0.5, 1.0, 1.5):
+            for arc in range(-45, 46, 5):
+                g = {p.screen: p for p in layout(panels, 46.0, aspects, zoom, 2.0, 0.72, arc)}
+                left, center, right = (self.azimuths(g[k]) for k in ("left", "center", "right"))
+                self.assertAlmostEqual(left[0] - center[1], 2.0, places=6, msg="arc %d zoom %s" % (arc, zoom))
+                self.assertAlmostEqual(center[0] - right[1], 2.0, places=6, msg="arc %d zoom %s" % (arc, zoom))
+
+    def test_level_arc_unchanged(self):
+        panels = [{"screen": s, "yaw_deg": 0.0 if s == "center" else None} for s in ("left", "center", "right")]
+        g = {p.screen: p for p in layout(panels, 46.0, {}, 1.0, 2.0, 0.72, 0.0)}
+        half = math.degrees(math.atan2(g["center"].half_w, g["center"].distance))
+        self.assertAlmostEqual(g["left"].yaw_deg, 2 * half + 2.0, places=9)
+
+
 if __name__ == "__main__":
     unittest.main()

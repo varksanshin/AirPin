@@ -14,7 +14,19 @@ class PanelGeom:
 
     @property
     def half_angle_deg(self):
-        return math.degrees(math.atan2(self.half_w, self.distance))
+        """Half of the horizontal angle (about the vertical) the panel covers.
+
+        V0.4.3 used atan(half_w / d), exact only for a level arc. Raised or
+        lowered (level recentre while looking down at the laptop, -17 to -33
+        deg in the physical test), the panel sits on a cone, closer to the
+        vertical axis: its edge nearest the axis spans
+        atan(half_w / (d cos E - half_h |sin E|)) and adjacent panels
+        overlapped by up to 6 deg. The extremes are at the corners."""
+        e = math.radians(self.elevation_deg)
+        depth = self.distance * math.cos(e) - self.half_h * abs(math.sin(e))
+        if depth <= 1e-6:
+            return 90.0
+        return math.degrees(math.atan2(self.half_w, depth))
 
     def center(self):
         """Panel centre in world space (OpenGL: x right, y up, -z forward)."""
@@ -24,7 +36,7 @@ class PanelGeom:
                 -self.distance * math.cos(p) * math.cos(y))
 
 
-def layout(panels, fov_h_deg, aspects, zoom=1.0, gap_deg=2.0, base_fraction=0.72):
+def layout(panels, fov_h_deg, aspects, zoom=1.0, gap_deg=2.0, base_fraction=0.72, pitch_offset_deg=0.0):
     """panels: config dicts; aspects: {screen: height/width}.
 
     yaw sign: positive yaw = panel on the LEFT (rotation about +Y, right-handed),
@@ -35,7 +47,9 @@ def layout(panels, fov_h_deg, aspects, zoom=1.0, gap_deg=2.0, base_fraction=0.72
         d = float(p.get("distance", 3.0))
         half_w = d * math.tan(math.radians(fov_h_deg / 2)) * base_fraction * zoom * float(p.get("scale", 1.0))
         half_h = half_w * aspects.get(p["screen"], 9 / 16)
-        geoms.append(PanelGeom(p["screen"], p.get("yaw_deg"), float(p.get("pitch_deg", 0.0)), d, half_w, half_h))
+        g = PanelGeom(p["screen"], p.get("yaw_deg"), float(p.get("pitch_deg", 0.0)), d, half_w, half_h)
+        g.pitch_offset_deg = float(pitch_offset_deg)
+        geoms.append(g)
     by_screen = {g.screen: g for g in geoms}
     center = by_screen.get("center")
     if center is not None and center.yaw_deg is None:

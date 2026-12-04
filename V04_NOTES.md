@@ -188,3 +188,22 @@ lunettes restaient en mode Étendre.
         et remet le mode Dupliquer.
 12. Tests : 81 tests automatiques, dont `tests/test_display_config.py`, qui
     reproduit les chemins réels de ce PC. Lanceur : `Lancer-V043.bat`.
+
+## V0.4.4 : écrans qui se chevauchent
+
+13. **Chevauchement des panneaux** après un recentrage en regardant vers le
+    bas. Dans le journal du test, la hauteur de l'arc allait de -8° à -35°.
+    - Cause : un arc relevé ou abaissé forme un cône. Les panneaux y sont plus
+      proches de l'axe vertical et couvrent donc un angle horizontal plus
+      grand.
+    - L'espacement restait calculé comme pour un arc à niveau :
+      chevauchement de 1,3° à -17° et de 6,3° à -29°.
+    - Correction : la largeur angulaire de chaque panneau est calculée à la
+      hauteur réelle de l'arc, depuis ses coins.
+    - La disposition est recalculée à chaque recentrage, et le journal
+      l'indique.
+    - L'écart entre panneaux reste exactement `PANEL_GAP_DEG` (2°) quelle que
+      soit la hauteur.
+    - Testé de -45° à +45° et pour trois niveaux de zoom, avec les coins
+      calculés par la même transformation que le rendu.
+    - 83 tests automatiques. Lanceur : `Lancer-V044.bat`.
