@@ -14,6 +14,7 @@ Windows layout produced (cursor moves naturally left <-> centre <-> right):
 import time
 
 from airpin import displays as dsp
+from airpin import display_config as dcfg
 from airpin.parsec_vdd import ParsecVdd
 
 NEEDED_VIRTUAL = 2
@@ -56,6 +57,11 @@ def wait_stable(seconds=1.0, timeout=8.0):
             return cur
         time.sleep(0.1)
     return dsp.list_displays()
+
+
+def parsec_monitors():
+    """Parsec monitors shown anywhere, cloned ones included."""
+    return sum(1 for d in dsp.list_displays() for m in d.monitor_ids if "PSCCDD" in m.upper())
 
 
 def classify(ds, hint=None):
@@ -119,32 +125,30 @@ class Workspace:
         self.screens = {}             # role -> Display
         self.glasses = None
         self.plan = None
+        self.persist = lambda: None   # display_worker saves the state file here
 
-    def _extend(self):
-        rc = dsp.extend_all()
-        self.log("Mode Etendre force (SetDisplayConfig rc=%s)" % rc)
-        return wait_stable(1.0, timeout=10)
+    def _split(self, why):
+        """Give every monitor its own screen (splits any Duplicate group).
 
-    def _mirrored(self, ds):
-        return any(d.hosts_glasses and len(d.monitor_ids) > 1 for d in ds)
-
-    def _extend_until_split(self, ds, tries=2):
-        """Force Extend while the glasses' output still mirrors another monitor.
-        Windows may split the mirror late (seen in testing: only after the
-        next topology change), so retry and re-read the topology each time."""
-        for _ in range(tries):
-            if not self._mirrored(ds):
-                break
-            ds = self._extend()
-            self.log("Ecrans apres Etendre: %s" % ds)
-        return ds
+        V0.4.2 used SDC_TOPOLOGY_EXTEND, which reuses what Windows remembers
+        for this set of monitors and left a new Parsec screen cloned onto the
+        glasses (physical test 2026-12-04)."""
+        rc, changed = dcfg.split_clones()
+        if changed:
+            self.log("%s: %d ecran(s) separe(s) (SetDisplayConfig rc=%s): %s"
+                     % (why, changed, rc, dcfg.describe()))
+            return wait_stable(1.0, timeout=10)
+        return dsp.list_displays()
 
     def setup(self):
         ds = wait_stable(0.5)
         self.log("Ecrans detectes: %s" % ds)
-        # Glasses mirrored with another screen (usual setup: a Parsec screen):
-        # give them their own area first.
-        ds = self._extend_until_split(ds)
+        # Exact launch topology (Duplicate groups included), restored at exit.
+        self.saved = {"topology": dcfg.Snapshot.take().to_json()}
+        self.log("Topologie sauvegardee: %s" % dcfg.describe())
+        self.persist()
+        # Glasses duplicating another screen (PC or Parsec): give them their own area.
+        ds = self._split("Lunettes en mode Dupliquer")
         primary, glasses, parsec = classify(ds, self.hint)
         if primary is None:
             raise RuntimeError("Aucun ecran principal detecte.")
@@ -156,21 +160,24 @@ class Workspace:
                                    "un ecran virtuel Parsec), puis relancez.")
             raise RuntimeError("Lunettes non detectees comme ecran (moniteur TCL03D4). "
                                "Mettez-les (le capteur de proximite eteint l'ecran) et Win+P > Etendre.")
-        self.saved = {"glasses": (glasses.x, glasses.y) if glasses else None,
-                      "parsec_existing": [(d.x, d.y) for d in parsec]}
+        self.saved.update({"glasses": (glasses.x, glasses.y) if glasses else None,
+                           "parsec_existing": [(d.x, d.y) for d in parsec]})
         missing = max(0, NEEDED_VIRTUAL - len(parsec))
         self.log("Ecrans virtuels Parsec existants: %d, a creer: %d" % (len(parsec), missing))
         if missing:
             if not self.vdd.open():
                 raise RuntimeError("Pilote Parsec Virtual Display introuvable.")
             for _ in range(missing):
-                n = len(dsp.list_displays())
+                n = parsec_monitors()
                 idx = self.vdd.add()
-                if not dsp.wait_for(lambda: len(dsp.list_displays()) > n, 8):
-                    raise RuntimeError("Windows n'a pas active l'ecran virtuel Parsec %d." % idx)
-                # Re-read after each creation: adding a display can split a
-                # mirror and free an existing Parsec output (seen in testing).
-                ds = self._extend_until_split(wait_stable(1.0))
+                self.persist()
+                # Wait for the MONITOR, not for a new screen: Windows may clone
+                # it onto an existing screen (it did onto the glasses).
+                if not dsp.wait_for(lambda: parsec_monitors() > n, 10):
+                    raise RuntimeError("Le pilote Parsec n'a pas fait apparaitre l'ecran virtuel %d "
+                                       "(aucun nouveau moniteur PSCCDD0)." % idx)
+                ds = self._split("Ecran virtuel %d duplique par Windows" % idx)
+                ds = wait_stable(1.0)
                 if len(classify(ds, self.hint)[2]) >= NEEDED_VIRTUAL:
                     break
             primary, glasses, parsec = classify(ds, self.hint)
@@ -204,13 +211,31 @@ class Workspace:
 
     def teardown(self):
         """Remove OUR displays first (most important: with ParsecVDisplay.exe
-        running they would otherwise persist), then restore positions."""
+        running they would otherwise persist), then restore the exact launch
+        topology (Duplicate mode included); positions only as a fallback."""
         created = len(self.vdd.created)
         try:
             self.vdd.close()
         except Exception as exc:
             self.log("Erreur suppression ecrans virtuels: %r" % exc)
-        self.restore_positions(created)
+        if not self.restore_topology(created):
+            self.restore_positions(created)
+
+    def restore_topology(self, expected_removed=0):
+        data = self.saved.get("topology")
+        if not data:
+            return False
+        if expected_removed:
+            time.sleep(1.5)                  # let Windows drop the removed monitors
+        wait_stable(1.0, timeout=10)
+        try:
+            rc = dcfg.Snapshot.from_json(data).restore()
+        except Exception as exc:
+            self.log("Restauration de la topologie impossible: %r" % exc)
+            return False
+        wait_stable(1.0, timeout=10)
+        self.log("Topologie restauree (rc=%s): %s" % (rc, dcfg.describe()))
+        return rc == 0
 
     def restore_positions(self, expected_removed=0):
         if expected_removed:

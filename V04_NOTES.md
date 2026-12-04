@@ -148,3 +148,43 @@ Problèmes signalés pendant le test physique de la V0.4.1 :
 9. Tests : 73 tests automatiques, dont les rotations combinées avec retour à
    l'orientation initiale et des lunettes calibrées posées de travers.
    Lanceur : `Lancer-V042.bat`.
+
+## V0.4.3 : « Windows n'a pas activé l'écran virtuel Parsec 0 »
+
+Problème signalé : le 04/12, au démarrage, les lunettes dupliquaient l'écran
+du PC, et le programme s'arrêtait sur ce message. Après la fermeture, les
+lunettes restaient en mode Étendre.
+
+10. **Écran virtuel cloné par Windows.**
+    - Le pilote Parsec créait bien l'écran. Le journal Windows indique « Monitor
+      creation finished » pour chaque essai.
+    - Mais Windows le **dupliquait sur la sortie des lunettes**, comme dans la
+      configuration habituelle de la veille. Aucun nouvel écran n'apparaissait,
+      et le programme abandonnait au bout de 8 s.
+    - « Étendre » (`SDC_TOPOLOGY_EXTEND`) ne séparait pas ce clone, car Windows
+      réutilise la topologie mémorisée pour cet ensemble d'écrans.
+    - Correction : nouveau module `airpin/display_config.py`, qui pilote
+      directement la topologie (QueryDisplayConfig / SetDisplayConfig).
+    - Chaque écran d'un groupe dupliqué reçoit sa propre source. Les écrans
+      qui en ont déjà une ne bougent pas : l'écran principal et sa position
+      restent intacts.
+    - Les écrans désactivés volontairement restent désactivés.
+    - Les écrans sont reconnus par leur identité réelle. Un écran Parsec cloné
+      est annoncé via l'adaptateur Intel, et ses chemins libres via
+      l'adaptateur Parsec avec un autre numéro.
+    - Le programme attend désormais l'apparition du **moniteur** Parsec, cloné
+      ou non, et plus celle d'un nouvel écran.
+11. **Restauration exacte.**
+    - La topologie complète est sauvegardée au lancement, groupes dupliqués
+      compris, puis remise à l'identique à la fermeture.
+    - Elle est aussi écrite dans `logs/display_state.json` avant toute
+      modification. Après un plantage, `Restaurer-Ecrans-V04.bat` (ou le
+      lancement suivant) la remet en place.
+    - Vérifié sur ce PC :
+      - départ en Dupliquer avec le PC : 3 écrans, puis retour exact en
+        Dupliquer ;
+      - Parsec cloné sur les lunettes : clone séparé ;
+      - processus tué brutalement : `--restore` supprime les écrans virtuels
+        et remet le mode Dupliquer.
+12. Tests : 81 tests automatiques, dont `tests/test_display_config.py`, qui
+    reproduit les chemins réels de ce PC. Lanceur : `Lancer-V043.bat`.

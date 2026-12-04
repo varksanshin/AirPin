@@ -51,7 +51,9 @@ def restore_from_state():
             kernel32.CloseHandle(h)
     ws = Workspace(log=out)
     ws.saved = state.get("saved", {})
-    ws.restore_positions(expected_removed=len(state.get("created", [])))
+    removed = len(state.get("created", []))
+    if not ws.restore_topology(removed):
+        ws.restore_positions(expected_removed=removed)
     STATE.unlink()
     return 0
 
@@ -75,6 +77,7 @@ def main():
     if "--render-on" in sys.argv:
         render_on = sys.argv[sys.argv.index("--render-on") + 1]
     ws = Workspace(log=out, render_on=render_on)
+    ws.persist = lambda: save_state(ws)   # state written before every change
     code = 0
     try:
         screens = ws.setup()
